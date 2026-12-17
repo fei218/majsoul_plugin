@@ -1,0 +1,14 @@
+{
+  "name": "default",
+  "display_name": "雀魂默认牌面",
+  "description": "Default Steam MajSoul tile face templates mapped to standard Riichi Mahjong codes.",
+  "aliases": {
+    "east": "1z",
+    "south": "2z",
+    "west": "3z",
+    "north": "4z",
+    "white": "5z",
+    "green": "6z",
+    "red": "7z"
+  }
+}

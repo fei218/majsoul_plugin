@@ -1,0 +1,16 @@
+# Secrets (NEVER commit API keys)
+.env
+gemini.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local outputs, logs, and temporary capture artifacts
+output/
+*.log
+skins/*/unlabeled/
+游戏截图*.jpg
