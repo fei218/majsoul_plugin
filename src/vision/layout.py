@@ -86,7 +86,7 @@ class Layout16x9:
 
     # Action prompt strip (吃 / 碰 / 杠 / 立直 / 和 / 跳过)
     action_strip_roi: Tuple[float, float, float, float] = (
-        475 / 1366.0, 520 / 768.0, 550 / 1366.0, 100 / 768.0
+        620 / 1920.0, 720 / 1080.0, 880 / 1920.0, 180 / 1080.0
     )
 
     def hand_slots(self, vp_w: int, vp_h: int) -> List[Tuple[BBox, bool]]:
