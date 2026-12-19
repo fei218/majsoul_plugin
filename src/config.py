@@ -48,8 +48,8 @@ class PluginConfig:
     proxy: Optional[str] = None
     # Highlight second choice in amber if within this probability gap of Top 1
     close_call_threshold: float = 0.12
-    # Automatically save unique unrecognized hand tile crops to skins/<skin>/unlabeled/
-    auto_collect_unlabeled: bool = True
+    # Default False since default skin is 37/37 complete; set MAJSOUL_COLLECT_UNLABELED=1 when adding new skins
+    auto_collect_unlabeled: bool = False
 
     @property
     def skin_dir(self) -> Path:
@@ -58,10 +58,10 @@ class PluginConfig:
     @classmethod
     def from_env(cls) -> "PluginConfig":
         proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or None
-        collect_env = os.getenv("MAJSOUL_COLLECT_UNLABELED", "1").strip().lower()
+        collect_env = os.getenv("MAJSOUL_COLLECT_UNLABELED", "0").strip().lower()
         return cls(
             api_key=load_gemini_api_key(),
             skin_name=os.getenv("MAJSOUL_SKIN", "default").strip() or "default",
             proxy=proxy,
-            auto_collect_unlabeled=collect_env not in ("0", "false", "no"),
+            auto_collect_unlabeled=collect_env in ("1", "true", "yes"),
         )
