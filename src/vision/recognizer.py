@@ -99,15 +99,22 @@ class BoardRecognizer:
         vp_h, vp_w = vp.shape[:2]
 
         hand = self._recognize_hand(vp)
+        open_melds = self._recognize_open_melds(vp) if len(hand) <= 11 else []
         dora = self._recognize_dora(vp)
         rivers = self._recognize_rivers(vp)
         actions = self._recognize_actions(vp)
+        callable_tile, callable_seat = (
+            self._recognize_callable_tile(vp) if actions else (None, None)
+        )
 
         state = GameState(
             hand=hand,
+            open_melds=open_melds,
             rivers=rivers,
             dora_indicators=dora,
             available_actions=actions,
+            callable_tile=callable_tile,
+            callable_seat=callable_seat,
             viewport_size=(vp_w, vp_h),
         )
         return state, vp_rect
@@ -339,3 +346,120 @@ class BoardRecognizer:
                 )
         found.sort(key=lambda b: b.bbox[0])
         return found
+
+    def _recognize_open_melds(self, vp: np.ndarray) -> List[TileDetection]:
+        """Recognize self open-meld tiles in the bottom-right corner."""
+        vp_h, vp_w = vp.shape[:2]
+        # Bottom-right meld strip at canonical 1920x1080: x=[1080..1860], y=[935..1075]
+        x0, x1 = int(vp_w * (1080 / 1920.0)), int(vp_w * (1860 / 1920.0))
+        y0, y1 = int(vp_h * (935 / 1080.0)), int(vp_h * (1075 / 1080.0))
+        roi = vp[y0:y1, x0:x1]
+        if roi.size == 0:
+            return []
+
+        scale = vp_w / 1920.0
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:, :, 1] < 55) & (hsv[:, :, 2] > 165)).astype(np.uint8) * 255
+        mask = cv2.erode(mask, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        min_area = int(1200 * scale * scale)
+        max_area = int(12000 * scale * scale)
+        max_h = int(105 * scale)  # Exclude taller standing hand tiles (~135px)
+
+        boxes: List[BBox] = []
+        for c in cnts:
+            bx, by, bw, bh = cv2.boundingRect(c)
+            if min_area <= bw * bh <= max_area and bh <= max_h:
+                boxes.append((bx, by, bw, bh))
+        boxes.sort(key=lambda b: b[0])
+
+        melds: List[TileDetection] = []
+        for bx, by, bw, bh in boxes:
+            crop = roi[by : by + bh, bx : bx + bw]
+            is_rot = bw > bh * 1.12
+            code, conf = self.skin_mapper.match_tile_relaxed(crop, try_rotations=is_rot)
+            if code != "?":
+                melds.append(
+                    TileDetection(
+                        code=code,
+                        bbox=(x0 + bx, y0 + by, bw, bh),
+                        confidence=conf,
+                        is_rotated=is_rot,
+                    )
+                )
+        return melds
+
+    def _recognize_callable_tile(
+        self, vp: np.ndarray
+    ) -> Tuple[Optional[TileDetection], Optional[str]]:
+        """
+        Locate the neon-green glowing opponent discard that triggered the current call prompt.
+        Only called when action buttons are visible.
+        """
+        vp_h, vp_w = vp.shape[:2]
+        # Normalize to 1920x1080 internally for stable contour thresholds
+        vp1080 = (
+            vp
+            if (vp_w == 1920 and vp_h == 1080)
+            else cv2.resize(vp, (1920, 1080), interpolation=cv2.INTER_AREA)
+        )
+        zone = vp1080[110:740, 500:1450]
+        hsv = cv2.cvtColor(zone, cv2.COLOR_BGR2HSV)
+        glow = (
+            (hsv[:, :, 0] >= 42)
+            & (hsv[:, :, 0] <= 92)
+            & (hsv[:, :, 1] > 60)
+            & (hsv[:, :, 2] > 180)
+        ).astype(np.uint8) * 255
+        glow = cv2.dilate(glow, np.ones((7, 7), np.uint8), iterations=1)
+        cnts, _ = cv2.findContours(glow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cnts:
+            return None, None
+
+        best_glow = max(cnts, key=cv2.contourArea)
+        if cv2.contourArea(best_glow) < 80:
+            return None, None
+
+        gx, gy, gw, gh = cv2.boundingRect(best_glow)
+        cx, cy = gx + 500 + gw // 2, gy + 110 + gh // 2
+
+        if cx < 770:
+            seat = "left"
+        elif cx > 1150:
+            seat = "right"
+        elif cy < 340:
+            seat = "across"
+        else:
+            seat = "self"
+
+        # Find the closest bright river tile rectangle within a 180x180 neighborhood
+        nx0, ny0 = max(0, cx - 90), max(0, cy - 90)
+        nx1, ny1 = min(1920, cx + 90), min(1080, cy + 90)
+        nb = vp1080[ny0:ny1, nx0:nx1]
+        nhsv = cv2.cvtColor(nb, cv2.COLOR_BGR2HSV)
+        wmask = ((nhsv[:, :, 1] < 65) & (nhsv[:, :, 2] > 145)).astype(np.uint8) * 255
+        wmask = cv2.erode(wmask, np.ones((3, 3), np.uint8), iterations=1)
+        tcnts, _ = cv2.findContours(wmask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        cands: List[Tuple[float, int, int, int, int]] = []
+        for tc in tcnts:
+            tx, ty, tw, th = cv2.boundingRect(tc)
+            if 1200 < tw * th < 9000 and 0.45 <= tw / max(1, th) <= 2.2:
+                tcx, tcy = nx0 + tx + tw // 2, ny0 + ty + th // 2
+                dist = ((tcx - cx) ** 2 + (tcy - cy) ** 2) ** 0.5
+                cands.append((dist, nx0 + tx, ny0 + ty, tw, th))
+
+        if not cands:
+            return None, seat
+
+        cands.sort(key=lambda item: item[0])
+        _, tx, ty, tw, th = cands[0]
+        crop = vp1080[ty : ty + th, tx : tx + tw]
+        code, conf = self.skin_mapper.match_tile_relaxed(crop, try_rotations=True)
+        if code == "?":
+            return None, seat
+
+        sx, sy = vp_w / 1920.0, vp_h / 1080.0
+        bbox = (int(round(tx * sx)), int(round(ty * sy)), int(round(tw * sx)), int(round(th * sy)))
+        return TileDetection(code=code, bbox=bbox, confidence=conf), seat

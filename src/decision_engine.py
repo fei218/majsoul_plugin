@@ -137,15 +137,35 @@ class DecisionEngine:
         if len(state.available_actions) < 2:
             return None
 
+        callable_desc = (
+            f" on {state.callable_tile.code} ({TILE_NAMES_ZH.get(state.callable_tile.code, state.callable_tile.code)})"
+            if state.callable_tile is not None
+            else ""
+        )
         criteria: Dict[str, str] = {}
         for btn in state.available_actions:
             zh = ACTION_NAMES_ZH.get(btn.action, btn.label)
-            criteria[btn.action] = f"Choose action: {btn.action} ({zh})"
+            if btn.action == "ron":
+                criteria[btn.action] = f"Ron{callable_desc} ({zh}) — WIN the hand immediately and collect points"
+            elif btn.action == "tsumo":
+                criteria[btn.action] = f"Tsumo ({zh}) — WIN the hand immediately by self-draw"
+            elif btn.action == "chi":
+                criteria[btn.action] = f"Chi{callable_desc} ({zh}) — open sequence to advance shanten/tenpai"
+            elif btn.action == "pon":
+                criteria[btn.action] = f"Pon{callable_desc} ({zh}) — open triplet to advance shanten/tenpai"
+            elif btn.action == "kan":
+                criteria[btn.action] = f"Kan{callable_desc} ({zh}) — call quad for extra dora/rinshan"
+            elif btn.action == "riichi":
+                criteria[btn.action] = f"Riichi ({zh}) — declare riichi for extra yaku and ura-dora"
+            else:
+                criteria[btn.action] = f"Skip ({zh}) — decline the call and stay as-is"
 
         instructions = (
-            "You are a Tenhou/MajSoul Celestial-level 4-player Japanese Riichi Mahjong engine. "
-            "Based on my hand, dora, round state, and all four players' rivers, "
-            "choose whether to make a call (chi/pon/kan/riichi/ron/tsumo) or skip."
+            "4-player Japanese Riichi Mahjong expert. All offered actions are 100% LEGAL right now. "
+            "If 'ron' or 'tsumo' is offered, almost always win unless skipping for a rare score-condition reason. "
+            "For chi/pon/kan vs skip: actively favor calling when the hand is ALREADY OPEN (has open melds/yakuhai), "
+            "or when calling reaches tenpai / fast tanyao / yakuhai / high-dora hand; favor skip when closed-hand "
+            "riichi value or defense is clearly superior."
         )
 
         best, conf, probs, latency_ms, tokens = self._call_decisions_api(

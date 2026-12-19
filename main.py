@@ -23,11 +23,12 @@ from src.vision import BoardRecognizer, SkinMapper
 
 
 def _state_signature(state: GameState) -> str:
-    """Signature of actionable state (hand + available call buttons).
+    """Signature of actionable state (hand + available call buttons + callable tile).
     Excludes river counts so opponent discards mid-turn don't trigger redundant API calls."""
     hand_sig = ",".join(f"{t.code}{'*' if t.is_drawn else ''}" for t in state.hand)
     act_sig = ",".join(a.action for a in state.available_actions)
-    return f"H[{hand_sig}]|A[{act_sig}]"
+    call_sig = state.callable_tile.code if state.callable_tile else ""
+    return f"H[{hand_sig}]|A[{act_sig}]|C[{call_sig}]"
 
 
 class PluginWorker(QThread):

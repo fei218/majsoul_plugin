@@ -122,6 +122,74 @@ class SkinMapper:
 
         return best_code, best_score
 
+    def match_tile_relaxed(
+        self,
+        crop_bgr: np.ndarray,
+        try_rotations: bool = True,
+        min_threshold: float = 0.48,
+    ) -> Tuple[str, float]:
+        """
+        Multi-scale, rotation-tolerant matcher for 3D-angled river tiles and open-meld tiles
+        whose bounding boxes include partial 3D tile sidewalls.
+        """
+        if not self.templates_gray or crop_bgr.size == 0:
+            return "?", 0.0
+
+        rotations = (
+            [None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE]
+            if try_rotations
+            else [None]
+        )
+
+        # Quick white-dragon (5z) check on central 60% of the crop
+        ch, cw = crop_bgr.shape[:2]
+        center = crop_bgr[int(ch * 0.2) : int(ch * 0.8), int(cw * 0.2) : int(cw * 0.8)]
+        if center.size > 0:
+            cg = cv2.cvtColor(center, cv2.COLOR_BGR2GRAY)
+            if float(np.std(cg)) < 12.0 and float(np.mean(cg)) > 155.0:
+                return "5z", 0.92
+
+        candidates: List[Tuple[float, str, int, np.ndarray, int, int]] = []
+        for rot in rotations:
+            c = cv2.rotate(crop_bgr, rot) if rot is not None else crop_bgr
+            q_bgr = cv2.resize(c, (64, 88), interpolation=cv2.INTER_AREA)
+            q_gray = cv2.cvtColor(q_bgr, cv2.COLOR_BGR2GRAY)
+            for scale in (0.65, 0.78, 0.92):
+                tw, th = int(round(44 * scale)), int(round(61 * scale))
+                for code, tlist in self.templates_gray.items():
+                    if code == "5z":
+                        continue
+                    for idx, tg in enumerate(tlist):
+                        stg = cv2.resize(tg, (tw, th), interpolation=cv2.INTER_AREA)
+                        sg = float(cv2.matchTemplate(q_gray, stg, cv2.TM_CCOEFF_NORMED).max())
+                        candidates.append((sg, code, idx, q_bgr, tw, th))
+
+        if not candidates:
+            return "?", 0.0
+
+        # Refine Top 5 grayscale candidates with color correlation (separates 3s vs 3p, red dora, etc.)
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        best_code = "?"
+        best_score = -1.0
+        best_qbgr: Optional[np.ndarray] = None
+        for sg, code, idx, q_bgr, tw, th in candidates[:5]:
+            tbgr = cv2.resize(self.templates_bgr[code][idx], (tw, th), interpolation=cv2.INTER_AREA)
+            sc = float(cv2.matchTemplate(q_bgr, tbgr, cv2.TM_CCOEFF_NORMED).max())
+            score = 0.60 * sg + 0.40 * sc
+            if score > best_score:
+                best_score = score
+                best_code = code
+                best_qbgr = q_bgr
+
+        if best_score < min_threshold:
+            return "?", max(0.0, best_score)
+
+        if best_qbgr is not None and best_code in ("5m", "5p", "5s", "0m", "0p", "0s"):
+            suit = best_code[1]
+            best_code = f"0{suit}" if self._is_red_dora(best_qbgr) else f"5{suit}"
+
+        return best_code, best_score
+
     @staticmethod
     def _is_red_dora(face_bgr: np.ndarray) -> bool:
         """Detect red-dora tile by checking high proportion of saturated red ink."""
