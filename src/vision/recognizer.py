@@ -112,60 +112,105 @@ class BoardRecognizer:
         )
         return state, vp_rect
 
-    def _is_tile_present(self, crop_bgr: np.ndarray) -> bool:
-        """Check whether a hand slot actually contains a bright white mahjong tile."""
+    def _is_tile_present(self, crop_bgr: np.ndarray, require_aligned_edges: bool = False) -> bool:
+        """Check whether a slot actually contains a bright white mahjong tile.
+        When require_aligned_edges=True, also ensures left & right margins are on the tile
+        (so a standing slot straddling the dark-blue tsumo gap is rejected cleanly)."""
         if crop_bgr.size == 0:
             return False
         hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
-        # Mahjong tile face has bright low-saturation white background (>=25% of area)
-        white_ratio = float(((hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 165)).mean())
-        return white_ratio > 0.25
+        white_mask = (hsv[:, :, 1] < 65) & (hsv[:, :, 2] > 165)
+        if float(white_mask.mean()) <= 0.25:
+            return False
+        if require_aligned_edges:
+            h, w = white_mask.shape
+            mid_y0, mid_y1 = int(h * 0.20), int(h * 0.85)
+            left_white = float(white_mask[mid_y0:mid_y1, int(w * 0.06) : max(int(w * 0.16), 2)].mean())
+            right_white = float(white_mask[mid_y0:mid_y1, int(w * 0.84) : int(w * 0.94)].mean())
+            if left_white < 0.35 or right_white < 0.35:
+                return False
+        return True
+
+    def _detect_single_hand_slot(
+        self,
+        vp: np.ndarray,
+        bbox: BBox,
+        hover_dy: int,
+        is_drawn: bool,
+    ) -> Optional[Tuple[TileDetection, np.ndarray]]:
+        """Detect and recognize a single hand slot (handling hovered-tile y-shift)."""
+        x, y, w, h = bbox
+        vp_h, vp_w = vp.shape[:2]
+        if x < 0 or x + w > vp_w or y < 0 or y + h > vp_h:
+            return None
+
+        normal_crop = vp[y : y + h, x : x + w]
+        normal_present = self._is_tile_present(normal_crop, require_aligned_edges=True)
+
+        n_code, n_conf = (
+            self.skin_mapper.match_tile(normal_crop) if normal_present else ("?", 0.0)
+        )
+
+        # Fast path: if normal position already matches cleanly, skip hover check (2x faster)
+        if n_code != "?" and n_conf >= 0.78:
+            active_y, code, conf, active_crop = y, n_code, n_conf, normal_crop
+        else:
+            hover_y = max(0, y - hover_dy)
+            hover_crop = vp[hover_y : hover_y + h, x : x + w]
+            hover_present = self._is_tile_present(hover_crop, require_aligned_edges=True)
+            if not normal_present and not hover_present:
+                return None
+            h_code, h_conf = (
+                self.skin_mapper.match_tile(hover_crop) if hover_present else ("?", 0.0)
+            )
+            if hover_present and h_conf > n_conf + 0.12:
+                active_y, code, conf, active_crop = hover_y, h_code, h_conf, hover_crop
+            else:
+                active_y, code, conf, active_crop = y, n_code, n_conf, normal_crop
+
+        det = TileDetection(
+            code=code,
+            bbox=(x, active_y, w, h),
+            confidence=conf,
+            is_drawn=is_drawn,
+        )
+        return det, active_crop
 
     def _recognize_hand(self, vp: np.ndarray) -> List[TileDetection]:
+        """
+        Recognize standing hand tiles + separated drawn (tsumo) tile.
+        Supports both closed hands (13+1) and open-meld hands (10+1, 7+1, 4+1, 1+1),
+        as well as immediately-after-call hands (11, 8, 5, 2 contiguous tiles).
+        """
         vp_h, vp_w = vp.shape[:2]
         hover_dy = int(round(self.layout.hand_hover_shift_y * vp_h))
         detections: List[TileDetection] = []
         pending_unlabeled: List[np.ndarray] = []
 
-        for (x, y, w, h), is_drawn in self.layout.hand_slots(vp_w, vp_h):
-            normal_crop = vp[y : y + h, x : x + w]
-            normal_present = self._is_tile_present(normal_crop)
-
-            n_code, n_conf = (
-                self.skin_mapper.match_tile(normal_crop) if normal_present else ("?", 0.0)
-            )
-
-            # Fast path: if normal position already matches cleanly, skip hover check (2x faster)
-            if n_code != "?" and n_conf >= 0.78:
-                active_y, code, conf, active_crop = y, n_code, n_conf, normal_crop
-            else:
-                hover_y = max(0, y - hover_dy)
-                hover_crop = vp[hover_y : hover_y + h, x : x + w]
-                hover_present = self._is_tile_present(hover_crop)
-                if not normal_present and not hover_present:
-                    continue
-                h_code, h_conf = (
-                    self.skin_mapper.match_tile(hover_crop) if hover_present else ("?", 0.0)
-                )
-                if hover_present and h_conf > n_conf + 0.12:
-                    active_y, code, conf, active_crop = hover_y, h_code, h_conf, hover_crop
-                else:
-                    active_y, code, conf, active_crop = y, n_code, n_conf, normal_crop
-
-            if code == "?" and self.unlabeled_dir is not None:
+        # 1. Scan contiguous standing hand tiles from left to right until the first gap
+        for bbox in self.layout.standing_hand_slots(vp_w, vp_h):
+            found = self._detect_single_hand_slot(vp, bbox, hover_dy, is_drawn=False)
+            if found is None:
+                break
+            det, active_crop = found
+            if det.code == "?" and self.unlabeled_dir is not None:
                 pending_unlabeled.append(active_crop)
+            detections.append(det)
 
-            detections.append(
-                TileDetection(
-                    code=code,
-                    bbox=(x, active_y, w, h),
-                    confidence=conf,
-                    is_drawn=is_drawn,
-                )
-            )
+        # 2. If standing count matches a valid waiting/pre-draw hand (13, 10, 7, 4, 1),
+        #    check the separated tsumo slot right after the gap!
+        standing_count = len(detections)
+        if standing_count in (13, 10, 7, 4, 1):
+            tsumo_bbox = self.layout.tsumo_slot_after(standing_count, vp_w, vp_h)
+            tsumo_found = self._detect_single_hand_slot(vp, tsumo_bbox, hover_dy, is_drawn=True)
+            if tsumo_found is not None:
+                det, active_crop = tsumo_found
+                if det.code == "?" and self.unlabeled_dir is not None:
+                    pending_unlabeled.append(active_crop)
+                detections.append(det)
 
         # Only collect unlabeled crops when we are genuinely inside an active match
-        # (>= 6 tiles cleanly recognized), preventing lobby/room UI from polluting unlabeled/.
+        # (>= 6 tiles cleanly recognized, or >= 3 for 3-meld hands), preventing lobby pollution.
         recognized_count = sum(1 for t in detections if t.code != "?" and t.confidence >= 0.70)
         if recognized_count >= 6 and pending_unlabeled:
             for crop in pending_unlabeled:

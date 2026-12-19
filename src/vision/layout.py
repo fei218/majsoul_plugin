@@ -84,28 +84,46 @@ class Layout16x9:
         395 / 1366.0, 195 / 768.0, 175 / 1366.0, 205 / 768.0
     )
 
-    # Action prompt strip (吃 / 碰 / 杠 / 立直 / 和 / 跳过)
+    # Action prompt strip (吃 / 碰 / 杠 / 立直 / 和 / 跳过; wide enough for 4 simultaneous buttons)
     action_strip_roi: Tuple[float, float, float, float] = (
-        620 / 1920.0, 720 / 1080.0, 880 / 1920.0, 180 / 1080.0
+        280 / 1920.0, 720 / 1080.0, 1220 / 1920.0, 180 / 1080.0
     )
 
-    def hand_slots(self, vp_w: int, vp_h: int) -> List[Tuple[BBox, bool]]:
+    def standing_hand_slots(self, vp_w: int, vp_h: int) -> List[BBox]:
+        """Return the 13 contiguous standing hand tile slots (0..12)."""
+        tw = int(round(self.hand_tile_w * vp_w))
+        th = int(round(self.hand_tile_h * vp_h))
+        y = int(round(self.hand_y0 * vp_h))
+        return [
+            (int(round((self.hand_x0 + i * self.hand_stride_x) * vp_w)), y, tw, th)
+            for i in range(13)
+        ]
+
+    def tsumo_slot_after(self, standing_count: int, vp_w: int, vp_h: int) -> BBox:
         """
-        Return the 14 standard hand tile bounding boxes:
-        indices 0..12 are main hand, index 13 is the separated drawn (tsumo) slot.
+        Return the separated drawn (tsumo) tile slot right after `standing_count` tiles.
+        Works for 0 melds (13+1), 1 meld (10+1), 2 melds (7+1), 3 melds (4+1), and 4 melds (1+1).
         """
         tw = int(round(self.hand_tile_w * vp_w))
         th = int(round(self.hand_tile_h * vp_h))
         y = int(round(self.hand_y0 * vp_h))
-        slots: List[Tuple[BBox, bool]] = []
-        for i in range(13):
-            x = int(round((self.hand_x0 + i * self.hand_stride_x) * vp_w))
-            slots.append(((x, y, tw, th), False))
-
-        tsumo_x = int(
-            round((self.hand_x0 + 13 * self.hand_stride_x + self.hand_tsumo_gap_x) * vp_w)
+        x = int(
+            round(
+                (self.hand_x0 + standing_count * self.hand_stride_x + self.hand_tsumo_gap_x)
+                * vp_w
+            )
         )
-        slots.append(((tsumo_x, y, tw, th), True))
+        return (x, y, tw, th)
+
+    def hand_slots(self, vp_w: int, vp_h: int) -> List[Tuple[BBox, bool]]:
+        """
+        Return the 14 standard closed-hand tile bounding boxes:
+        indices 0..12 are main hand, index 13 is the separated drawn (tsumo) slot.
+        """
+        slots: List[Tuple[BBox, bool]] = [
+            (bbox, False) for bbox in self.standing_hand_slots(vp_w, vp_h)
+        ]
+        slots.append((self.tsumo_slot_after(13, vp_w, vp_h), True))
         return slots
 
     def dora_slots(self, vp_w: int, vp_h: int) -> List[BBox]:
