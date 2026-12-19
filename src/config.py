@@ -48,6 +48,8 @@ class PluginConfig:
     proxy: Optional[str] = None
     # Highlight second choice in amber if within this probability gap of Top 1
     close_call_threshold: float = 0.12
+    # Focus on discard probabilities only by default (disable chi/pon/kan/skip button evaluation)
+    enable_call_decisions: bool = False
     # Default False since default skin is 37/37 complete; set MAJSOUL_COLLECT_UNLABELED=1 when adding new skins
     auto_collect_unlabeled: bool = False
 

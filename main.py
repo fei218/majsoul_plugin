@@ -23,16 +23,7 @@ from src.vision import BoardRecognizer, SkinMapper
 
 
 def _state_signature(state: GameState) -> str:
-    """
-    Stable signature of the current actionable state:
-    - During a call prompt (吃/碰/杠/立直/和), key ONLY on the set of offered actions
-      and standing hand count so pulsing green discard glow or hover-dimming never
-      re-triggers duplicate API calls or makes probabilities jump.
-    - During a discard turn, key on the recognized hand tiles.
-    """
-    if state.has_call_prompt:
-        act_sig = ",".join(sorted(a.action for a in state.available_actions))
-        return f"CALL[{act_sig}]|N[{len(state.hand)}]"
+    """Stable signature of the current discard hand."""
     hand_sig = ",".join(f"{t.code}{'*' if t.is_drawn else ''}" for t in state.hand)
     return f"DISCARD[{hand_sig}]"
 
@@ -59,7 +50,11 @@ class PluginWorker(QThread):
         )
         recognizer = BoardRecognizer(
             skin_mapper=mapper,
-            action_templates_dir=self.config.skin_dir / "actions",
+            action_templates_dir=(
+                self.config.skin_dir / "actions"
+                if self.config.enable_call_decisions
+                else None
+            ),
             unlabeled_dir=unlabeled_dir,
         )
         engine = DecisionEngine(self.config)
@@ -91,7 +86,7 @@ class PluginWorker(QThread):
                 state, (off_x, off_y, _vw, _vh) = recognizer.recognize(frame_bgr)
                 sig = _state_signature(state)
 
-                if not state.is_discard_turn and not state.has_call_prompt:
+                if not state.is_discard_turn:
                     if last_results:
                         last_results = []
                         last_sig = None
@@ -100,22 +95,21 @@ class PluginWorker(QThread):
                     self.decisions_ready.emit(
                         [],
                         (off_x, off_y),
-                        f"Decision2 | 等待进张或鸣牌 ({len(state.hand)}张手牌)",
+                        f"Decision2 | 等待进张出牌 ({len(state.hand)}张手牌)",
                     )
                     time.sleep(self.config.poll_interval_ms / 1000.0)
                     continue
 
                 if sig != last_sig:
                     # Debounce discard turns by 2 consecutive identical frames (~120ms)
-                    # to ignore draw/slide/hand-reaching animations. Call prompts fire immediately.
-                    required_hits = 1 if state.has_call_prompt else 2
+                    # to ignore draw/slide/hand-reaching animations.
                     if sig == pending_sig:
                         pending_hits += 1
                     else:
                         pending_sig = sig
                         pending_hits = 1
 
-                    if pending_hits < required_hits:
+                    if pending_hits < 2:
                         time.sleep(self.config.poll_interval_ms / 1000.0)
                         continue
 
@@ -123,7 +117,8 @@ class PluginWorker(QThread):
                     last_results = []
                     self.decisions_ready.emit([], (off_x, off_y), "Decision2 | 计算中...")
                     try:
-                        results = engine.evaluate_state(state)
+                        res = engine.evaluate_discard(state)
+                        results = [res] if res is not None else []
                         last_results = results
                         last_sig = sig
                         pending_sig = None
